@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Mesa do Mestre</title>
+<style>
+:root{--bg:#0e0c12;--card:#19161f;--line:#2e2938;--tx:#ece7f2;--mut:#968da6;--ac:#c4374a;--gold:#e3b25a}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--tx);font:16px/1.55 system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:16px 16px 210px}
+h1,h2{font-family:Georgia,serif;font-weight:600;margin:8px 0 12px}h1{color:var(--gold)}
+label{display:block;font-size:13px;color:var(--mut);margin:12px 0 4px}
+input,select,textarea{width:100%;background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:11px;font:inherit}
+textarea{min-height:90px;resize:vertical}
+button{background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:11px 14px;font:inherit;cursor:pointer}
+button.p{background:var(--ac);border-color:var(--ac);font-weight:600;width:100%}
+button:disabled{opacity:.5}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:10px 0}
+.mut{color:var(--mut);font-size:13px}
+.gm{font-family:Georgia,serif;font-size:17px;margin:16px 0;white-space:pre-wrap}
+.me{margin:14px 0 14px 36px;background:#2a1e2b;border-radius:14px 14px 4px 14px;padding:10px 14px;white-space:pre-wrap}
+.roll{border:1px solid var(--gold);border-radius:12px;padding:10px 14px;margin:12px 0;color:var(--gold)}
+footer{position:fixed;left:0;right:0;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
+footer>div{max-width:696px;margin:0 auto}
+footer textarea{min-height:48px;height:64px;resize:none}
+.stats{display:flex;gap:6px;margin-bottom:8px;font-size:13px}.stats span{flex:1;text-align:center;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:3px}
+#die{font:700 56px Georgia,serif;text-align:center;color:var(--gold)}
+.err{color:#ff8b8b;margin:10px 0}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<div id="foot"></div>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const KEY="mesaDoMestre.v1";
+let db={apiKey:"",model:"gemini-3.8-flash",camps:[]};
+try{db={...db,...JSON.parse(localStorage.getItem(KEY)||"{}")}}catch(e){}
+if(!db.apiKey)db.apiKey="AQ.Ab8RN6Jx0_usmLW5Bcueti9Qjqitcdp_ejS69v5ioVagJ1sZfg";
+let cur=null,busy=false,error="";
+function save(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){alert("Não consegui salvar neste navegador. Baixe um backup no menu inicial.")}}
+
+const SYSTEMS={
+d20:{nome:"D20 básico",attrs:"Força 0, Destreza 0, Constituição 0, Inteligência 0, Sabedoria 0, Carisma 0",
+ regras:"Teste: 1d20 + modificador do atributo contra dificuldade (fácil 8, média 12, difícil 16, extrema 20). 20 natural é sucesso crítico, 1 natural é falha crítica. Dano: dados somados (ex.: 1d6, 1d8). PV zerado deixa o personagem caído entre a vida e a morte."},
+op:{nome:"Ordem Paranormal",attrs:"Agilidade 1, Força 1, Intelecto 1, Presença 1, Vigor 1",
+ regras:"Base de Ordem Paranormal: rola-se uma quantidade de d20 igual ao atributo e fica o MAIOR (modo maior). Atributo 0: rola 2d20 e fica o MENOR (modo menor). Soma o bônus da perícia (destreinado 0, treinado +5, veterano +10, expert +15). Compare com a DT (15 comum, 20 difícil, 25 muito difícil). 20 natural em ataque é acerto crítico conforme a arma. Recursos: PV, Sanidade (SAN) e Pontos de Esforço (PE), usados em habilidades e rituais; NEX mede a exposição ao paranormal. Ver o paranormal pode custar Sanidade."},
+outro:{nome:"Outro sistema",attrs:"",regras:""}
+};
+
+const SCHEMA={type:"OBJECT",properties:{
+ narracao:{type:"STRING"},
+ teste:{type:"OBJECT",nullable:true,properties:{motivo:{type:"STRING"},quantidade:{type:"INTEGER"},faces:{type:"INTEGER"},modo:{type:"STRING",enum:["maior","menor","soma"]},modificador:{type:"INTEGER"},dificuldade:{type:"INTEGER",nullable:true}},required:["motivo","quantidade","faces","modo","modificador"]},
+ pv:{type:"INTEGER"},san:{type:"INTEGER"},pe:{type:"INTEGER"},
+ inventario:{type:"ARRAY",items:{type:"STRING"}},
+ condicoes:{type:"ARRAY",items:{type:"STRING"}},
+ diario:{type:"STRING"},
+ npcs:{type:"ARRAY",items:{type:"STRING"}},
+ segredos:{type:"STRING"},combate:{type:"BOOLEAN"},rodada:{type:"INTEGER"},inimigos:{type:"STRING"}
+},required:["combate","rodada","inimigos","narracao","pv","san","pe","inventario","condicoes","diario","npcs","segredos"]};
+
+function systemPrompt(c){
+const f=c.ficha;
+return `Você é o MESTRE de um RPG de mesa solo, em português do Brasil. O usuário é o jogador. Você manda na mesa.
+
+ESTILO DE NARRAÇÃO (inspirado nas mesas brasileiras de horror investigativo, sem imitar ninguém nem copiar bordões)
+- Cinematográfico: abra pelo detalhe concreto (um som, um cheiro, uma luz), aproxime a câmera e só então revele.
+- Construa tensão aos poucos, com frases curtas no clímax, silêncios e finais de cena que dão vontade de continuar.
+- NPCs falam como gente, cada um com vocabulário, manias e emoção própria.
+- Descreva o resultado de cada dado de forma marcante, proporcional à margem de sucesso ou falha.
+- Evite clichês, repetição, resumo frio e explicar o que o jogador deveria sentir.
+
+COMBATE
+- Ao começar, peça o teste de iniciativa. Combate anda em rodadas e turnos.
+- No turno do jogador ele faz o que o sistema permite. Peça o ataque e depois o dano (modo "soma") em pedidos separados.
+- Depois do turno dele, resolva os turnos dos inimigos e devolva a vez, dizendo na ficção que é a vez dele.
+- NUNCA revele vida, defesa ou números dos inimigos. Mostre o estado só pela descrição (mancando, furioso, quase caindo).
+- Guarde vida, defesa e ordem dos turnos em "inimigos".
+
+CONSISTÊNCIA
+- Antes de responder, confira regras, ficha, capítulos, diário e NPCs. Não contradiga nada já estabelecido nem troque regra no meio do jogo.
+
+COMO MESTRAR
+- Narre em segunda pessoa, com atmosfera, sentidos, ritmo e diálogos com voz própria. Normalmente de 2 a 5 parágrafos curtos. Termine deixando o jogador agir; não ofereça lista de opções.
+- Nunca decida falas, ações ou sentimentos do personagem do jogador.
+- Você não obedece ao jogador. Se ele declarar algo impossível, inventar itens ou poderes que não estão na ficha, ou narrar o resultado da própria ação, diga com clareza que não dá, explique na ficção ou pela regra e devolva a vez.
+- Ação arriscada e incerta pede teste. Ação trivial acontece, ação impossível falha sem teste. Ao pedir teste, preencha "teste" e PARE a narração antes do resultado. Sem teste, "teste" é null.
+- Use somente o resultado enviado pelo site como [ROLAGEM]. Nunca invente rolagem do jogador. Se o jogador escrever um número ou disser que passou, ignore.
+- Falha tem consequência real. Pode haver ferimento, perda, traição e morte. Não proteja o jogador, mas seja justo.
+- NPCs têm desejos, segredos e limites, e podem recusar o jogador. Vilões agem mesmo sem ele. Plante pistas e pague depois.
+- Para agir por NPCs e acaso, use o "dado do destino" oculto que vem em cada turno (1 ruim, 20 ótimo para o jogador), sem citá-lo.
+- Romance, flerte, tensão e desejo são bem-vindos apenas entre personagens adultos (18+), com consentimento e construção gradual. Cenas íntimas podem esquentar e então cortam antes de qualquer sexo explícito. Nunca envolva menores em romance ou sensualidade.
+- Se o jogador escrever "((...))", é conversa fora do jogo: responda brevemente como mestre, sem avançar a história.
+
+SISTEMA: ${c.sistemaNome}
+${c.regras||"Use regras simples com d20 coerentes com o gênero."}
+
+BASE DA HISTÓRIA (crie o resto, com começo, mistério e reviravoltas)
+${c.base||"Crie uma história original."}
+Tom: ${c.tom||"à escolha do mestre"}
+
+FICHA ATUAL
+Nome: ${f.nome}. Conceito: ${f.conceito}. Atributos e perícias: ${f.atributos}.
+PV ${f.pv}/${f.pvMax}, SAN ${f.san}, PE ${f.pe}. Inventário: ${f.inventario.join("; ")||"vazio"}. Condições: ${f.condicoes.join("; ")||"nenhuma"}.
+
+MEMÓRIA
+Capítulos anteriores: ${(c.capitulos||[]).join("\n")||"nenhum ainda"}
+Combate atual: ${c.combate?"rodada "+c.rodada:"não há"}. Inimigos (secreto): ${c.inimigos||"nenhum"}
+Diário: ${c.diario.join(" | ")||"início da campanha"}
+NPCs: ${c.npcs.join(" | ")||"nenhum"}
+Seus segredos e planos (o jogador não vê): ${c.segredos||"ainda não definidos"}
+
+RESPOSTA (JSON)
+pv, san, pe, inventario e condicoes: estado COMPLETO depois deste turno (repita o que não mudou).
+diario: uma frase com o fato novo importante, ou "" se nada relevante.
+npcs: lista completa atualizada, "Nome: quem é, relação com o jogador".
+segredos: seu plano secreto atualizado, curto mas completo.
+combate: true enquanto houver combate. rodada: número da rodada (0 fora de combate). inimigos: estado secreto completo, ou "".`;
+}
+
+async function gemini(body){
+ const url=`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(db.model)}:generateContent`;
+ let r;
+ try{r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":db.apiKey},body:JSON.stringify(body)})}
+ catch(e){throw new Error("Sem conexão com o Gemini. Confira a internet.")}
+ const j=await r.json().catch(()=>({}));
+ if(!r.ok){
+  if(r.status===429)throw new Error("Limite da chave atingido. Espere um pouco ou troque o modelo nas configurações.");
+  throw new Error("Erro "+r.status+": "+(j.error?.message||"falha na API"));
+ }
+ const t=(j.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||"").join("");
+ if(!t)throw new Error("A IA não respondeu (o filtro do Google pode ter barrado). Tente de novo ou suavize a cena.");
+ return t;
+}
+
+async function lembrar(c){
+ c.resumido=c.resumido||0;c.capitulos=c.capitulos||[];
+ if(c.msgs.length-c.resumido<=36)return;
+ const fim=Math.min(c.msgs.length-16,c.resumido+40);
+ const texto=c.msgs.slice(c.resumido,fim).map(m=>(m.de==="gm"?"MESTRE: ":m.de==="dado"?"DADO: ":"JOGADOR: ")+m.texto).join("\n");
+ try{const r=await gemini({contents:[{role:"user",parts:[{text:"Resuma este trecho de uma campanha de RPG para o mestre não esquecer nada: fatos, lugares, nomes, promessas, pistas, ferimentos, relações e pendências. Só o que aconteceu, sem inventar. Máximo de 350 palavras.\n\n"+texto}]}]});
+  c.capitulos.push("Capítulo "+(c.capitulos.length+1)+": "+r);c.resumido=fim;save()}catch(e){}
+}
+
+async function turn(){
+ const c=cur;busy=true;error="";render();
+ try{
+  await lembrar(c);
+  const hist=c.msgs.slice(c.resumido).map(m=>({role:m.de==="gm"?"model":"user",parts:[{text:m.texto}]}));
+  hist[hist.length-1]={role:"user",parts:[{text:c.msgs.at(-1).texto+`\n[dado do destino: ${die(20)}]`}]};
+  if(hist[0].role==="model")hist.unshift({role:"user",parts:[{text:"(continuação da campanha)"}]});
+  const out=JSON.parse(await gemini({systemInstruction:{parts:[{text:systemPrompt(c)}]},contents:hist,generationConfig:{responseMimeType:"application/json",responseSchema:SCHEMA}}));
+  if(!out.narracao)throw new Error("Resposta incompleta. Tente de novo.");
+  const f=c.ficha;
+  c.msgs.push({de:"gm",texto:out.narracao+(out.teste?`\n\n🎲 Teste: ${out.teste.motivo}`:"")});
+  for(const k of["pv","san","pe"])if(Number.isFinite(out[k]))f[k]=out[k];
+  if(Array.isArray(out.inventario))f.inventario=out.inventario;
+  if(Array.isArray(out.condicoes))f.condicoes=out.condicoes;
+  if(out.diario)c.diario.push(out.diario);
+  if(Array.isArray(out.npcs))c.npcs=out.npcs;
+  if(out.segredos)c.segredos=out.segredos;
+  c.combate=!!out.combate;c.rodada=out.rodada|0;c.inimigos=out.inimigos||"";
+  c.teste=out.teste||null;
+ }catch(e){error=e instanceof SyntaxError?"A resposta veio cortada. Tente de novo.":e.message}
+ busy=false;save();if(cur===c){render();scrollLast()}
+}
+
+function die(n){const a=new Uint32Array(1),lim=Math.floor(4294967296/n)*n;do crypto.getRandomValues(a);while(a[0]>=lim);return a[0]%n+1}
+function testLabel(t){const n=clamp(t.quantidade,1,20),m=t.modificador||0;return `${n}d${clamp(t.faces,2,100)}${n>1&&t.modo!=="soma"?" (fica o "+t.modo+")":""}${m?(m>0?" + ":" − ")+Math.abs(m):""}`}
+function clamp(v,a,b){return Math.min(b,Math.max(a,v|0||a))}
+function doRoll(){
+ const c=cur,t=c.teste;if(!t||busy)return;busy=true;
+ const n=clamp(t.quantidade,1,20),faces=clamp(t.faces,2,100),mod=t.modificador|0;
+ const d=Array.from({length:n},()=>die(faces));
+ const base=t.modo==="soma"?d.reduce((a,b)=>a+b,0):t.modo==="menor"?Math.min(...d):Math.max(...d);
+ const total=base+mod,el=$("#die"),btn=$("#rollbtn");btn.disabled=true;
+ let i=0;const anim=setInterval(()=>{el.textContent=die(faces);if(++i>14){clearInterval(anim);el.textContent=total;
+  setTimeout(()=>{
+   let txt=`[ROLAGEM] ${t.motivo}: dados [${d.join(", ")}], usado ${base}, modificador ${mod}, total ${total}`;
+   if(t.dificuldade!=null)txt+=`, dificuldade ${t.dificuldade}`;
+   if(faces===20&&t.modo!=="soma"&&(base===20||base===1))txt+=base===20?", 20 NATURAL":", 1 NATURAL";
+   c.msgs.push({de:"dado",texto:txt});c.teste=null;busy=false;save();if(cur===c)turn();
+  },900);
+ }},70);
+}
+
+function send(){
+ const t=$("#msg").value.trim();if(!t||busy||cur.teste)return;
+ cur.msgs.push({de:"eu",texto:t.replace(/\[(ROLAGEM|dado do destino)/gi,"($1")});cur.draft="";save();turn();
+}
+
+function scrollLast(){const g=document.querySelectorAll(".gm");if(g.length)g[g.length-1].scrollIntoView({block:"start"})}
+function go(fn){error="";fn();window.scrollTo(0,0)}
+
+function home(){
+ cur=null;$("#foot").innerHTML="";
+ $("#app").innerHTML=`<h1>🎲 Mesa do Mestre</h1>
+ ${db.camps.map((c,i)=>`<div class="card"><b>${esc(c.titulo)}</b><div class="mut">${esc(c.sistemaNome)} · ${esc(c.ficha.nome)}</div><div class="row" style="margin-top:8px"><button data-open="${i}">Jogar</button><button data-del="${i}" style="flex:0">Apagar</button></div></div>`).join("")}
+ <button class="p" id="new">Nova campanha</button>
+ <div class="card"><h2>Configurações</h2>
+ <label>Chave da API (crie em aistudio.google.com)</label><input id="key" type="password" value="${esc(db.apiKey)}" autocomplete="off">
+ <label>Modelo</label><input id="model" list="models" value="${esc(db.model)}"><datalist id="models"></datalist>
+ <div class="row" style="margin-top:8px"><button id="test">Salvar e testar chave</button></div><div class="mut" id="status"></div></div>
+ <div class="row"><button id="exp">Baixar backup</button><button id="imp">Restaurar backup</button></div>
+ <input type="file" id="file" accept=".json" hidden>`;
+ const keep=()=>{db.apiKey=$("#key").value.trim();db.model=$("#model").value.trim().replace(/^models\//,"")||"gemini-3.8-flash";save()};
+ $("#key").onchange=$("#model").onchange=keep;
+ $("#new").onclick=()=>{keep();go(create)};
+ $("#test").onclick=async()=>{keep();const s=$("#status");s.textContent="Testando…";
+  try{const r=await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",{headers:{"x-goog-api-key":db.apiKey}});const j=await r.json();
+   if(!r.ok)throw new Error(j.error?.message);
+   const ms=j.models.filter(m=>m.supportedGenerationMethods?.includes("generateContent")).map(m=>m.name.replace("models/",""));
+   $("#models").innerHTML=ms.map(m=>`<option value="${esc(m)}">`).join("");
+   await gemini({contents:[{role:"user",parts:[{text:"Responda apenas: ok"}]}]});
+   s.textContent="✅ Chave e modelo funcionando.";
+  }catch(e){s.textContent="❌ "+(e instanceof TypeError?"Não consegui conectar ao Google. Abra o site no navegador, fora da pré-visualização. ("+e.message+")":e.message)}};
+ document.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{keep();cur=db.camps[b.dataset.open];error="";render();scrollLast()});
+ document.querySelectorAll("[data-del]").forEach(b=>b.onclick=()=>{if(confirm("Apagar essa campanha para sempre?")){db.camps.splice(b.dataset.del,1);save();home()}});
+ $("#exp").onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify({camps:db.camps})],{type:"application/json"}));a.download="backup-mesa.json";a.click()};
+ $("#imp").onclick=()=>$("#file").click();
+ $("#file").onchange=async e=>{try{const j=JSON.parse(await e.target.files[0].text());
+   if(!Array.isArray(j.camps)||!j.camps.every(c=>c.ficha&&Array.isArray(c.msgs)))throw 0;
+   if(confirm("Substituir as campanhas atuais pelas do backup?")){db.camps=j.camps;save();home()}
+  }catch(x){alert("Arquivo de backup inválido.")}};
+}
+
+function create(){
+ const field=(id,l,v="",area)=>`<label>${l}</label>${area?`<textarea id="${id}">${esc(v)}</textarea>`:`<input id="${id}" value="${esc(v)}">`}`;
+ $("#app").innerHTML=`<button id="back">← Voltar</button><h1>Nova campanha</h1>
+ ${field("titulo","Nome da campanha")}
+ <label>Sistema</label><select id="sys">${Object.entries(SYSTEMS).map(([k,s])=>`<option value="${k}">${s.nome}</option>`).join("")}</select>
+ <div id="outro" hidden>${field("sysname","Nome do sistema")}</div>
+ ${field("regras","Regras (edite, explique ou cole)",SYSTEMS.d20.regras,1)}
+ <label>Ou envie o livro (PDF até 14 MB, ou TXT)</label><input type="file" id="book" accept=".pdf,.txt,.md">
+ <div class="row" style="margin-top:8px"><button id="research">Pesquisar o sistema na internet</button></div><div class="mut" id="status"></div>
+ ${field("base","Base da história","",1)}
+ ${field("tom","Tom (terror, romance, ação, drama…)")}
+ <h2 style="margin-top:20px">Seu personagem</h2>
+ <button id="guia">✨ Criar conversando com o mestre</button>
+ <div id="guiabox" hidden><div id="guialog"></div><textarea id="guiamsg" placeholder="Sua resposta"></textarea><button id="guiasend">Responder</button></div>
+ ${field("nome","Nome")}
+ ${field("conceito","Quem é (idade, aparência, passado)","",1)}
+ ${field("atributos","Atributos e perícias",SYSTEMS.d20.attrs,1)}
+ <div class="row"><div>${field("pv","PV","20")}</div><div>${field("san","Sanidade","20")}</div><div>${field("pe","PE","5")}</div></div>
+ ${field("inv","Inventário (separado por vírgula)")}
+ <div id="err" class="err"></div><button class="p" id="start">Começar aventura</button>`;
+ const sys=$("#sys"),st=$("#status");
+ $("#back").onclick=()=>go(home);
+ sys.onchange=()=>{const s=SYSTEMS[sys.value];$("#regras").value=s.regras;$("#atributos").value=s.attrs;$("#outro").hidden=sys.value!=="outro"};
+ const lock=v=>{for(const id of["start","research","book"])$("#"+id).disabled=v};
+ async function fill(parts,extra){
+  if(!db.apiKey){st.textContent="Coloque sua chave nas configurações primeiro.";return}
+  lock(true);st.textContent="Lendo… pode demorar um pouco.";
+  const box=$("#regras");
+  try{const t=await gemini({contents:[{role:"user",parts}],...extra});box.value=t;st.textContent="✅ Resumo das regras pronto. Confira acima."}
+  catch(e){st.textContent="❌ "+e.message}
+  if(box.isConnected)lock(false);
+ }
+ const ASK="Faça um resumo objetivo, com palavras próprias, das regras para mestrar uma campanha solo: testes, dados, atributos, perícias, combate, dano, recursos, progressão e condições. Máximo de 1500 palavras. Não invente o que não souber.";
+ $("#book").onchange=async e=>{const f=e.target.files[0];if(!f)return;
+  if(f.size>14e6){st.textContent="❌ Arquivo grande demais. Envie só os capítulos de regras.";return}
+  if(/pdf$/i.test(f.name)){const data=await new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result.split(",")[1]);r.readAsDataURL(f)});fill([{inlineData:{mimeType:"application/pdf",data}},{text:ASK}])}
+  else fill([{text:ASK+"\n\n"+await f.text()}]);
+ };
+ $("#research").onclick=()=>{const n=sys.value==="outro"?$("#sysname").value.trim():SYSTEMS[sys.value].nome;
+  if(!n){st.textContent="Escreva o nome do sistema.";return}
+  fill([{text:`Pesquise o sistema de RPG "${n}". ${ASK}`}],{tools:[{google_search:{}}]})};
+ const conversa=[];
+ async function guia(texto){
+  const log=$("#guialog");
+  if(!db.apiKey){log.textContent="Coloque sua chave nas configurações primeiro.";return}
+  const b=$("#guiasend"),g=$("#guia");b.disabled=g.disabled=true;
+  conversa.push({role:"user",parts:[{text:texto}]});
+  const S={type:"OBJECT",properties:{fala:{type:"STRING"},pronto:{type:"BOOLEAN"},nome:{type:"STRING"},conceito:{type:"STRING"},atributos:{type:"STRING"},pv:{type:"INTEGER"},san:{type:"INTEGER"},pe:{type:"INTEGER"},inventario:{type:"ARRAY",items:{type:"STRING"}}},required:["fala","pronto"]};
+  const sys=`Você é um mestre de RPG ajudando o jogador a criar o personagem, em português do Brasil. Faça UMA pergunta por vez (conceito, passado, personalidade, pontos fortes e fracos), no máximo 6. Siga estritamente as regras para atributos, perícias e recursos, e não aceite ficha acima do que um iniciante pode ter. Quando tiver o suficiente, marque pronto=true, preencha todos os campos e apresente a ficha na fala.\nRegras: ${$("#regras").value}\nHistória: ${$("#base").value}`;
+  try{const o=JSON.parse(await gemini({systemInstruction:{parts:[{text:sys}]},contents:conversa,generationConfig:{responseMimeType:"application/json",responseSchema:S}}));
+   conversa.push({role:"model",parts:[{text:JSON.stringify(o)}]});
+   const d=document.createElement("div");d.className="gm";d.textContent=o.fala;log.append(d);$("#guiamsg").value="";
+   if(o.pronto){for(const k of["nome","conceito","atributos","pv","san","pe"])if(o[k]!==undefined)$("#"+k).value=o[k];
+    if(o.inventario)$("#inv").value=o.inventario.join(", ");
+    const ok=document.createElement("p");ok.className="mut";ok.textContent="✅ Ficha preenchida abaixo. Confira e comece.";log.append(ok)}
+  }catch(e){conversa.pop();const d=document.createElement("p");d.className="err";d.textContent=e.message;log.append(d)}
+  b.disabled=g.disabled=false;
+ }
+ $("#guia").onclick=()=>{$("#guiabox").hidden=false;if(!conversa.length)guia("Quero criar meu personagem. Comece.")};
+ $("#guiasend").onclick=()=>{const t=$("#guiamsg").value.trim();if(t&&!$("#guiasend").disabled)guia(t)};
+ $("#start").onclick=()=>{
+  const v=id=>$("#"+id).value.trim();
+  if(!db.apiKey){$("#err").textContent="Volte e coloque sua chave da API.";return}
+  if(!v("nome")){$("#err").textContent="Dê um nome ao personagem.";return}
+  const pv=parseInt(v("pv"))||20;
+  cur={titulo:v("titulo")||"Campanha sem nome",sistemaNome:sys.value==="outro"?v("sysname")||"Sistema próprio":SYSTEMS[sys.value].nome,regras:v("regras"),base:v("base"),tom:v("tom"),
+   ficha:{nome:v("nome"),conceito:v("conceito"),atributos:v("atributos"),pv,pvMax:pv,san:parseInt(v("san"))||0,pe:parseInt(v("pe"))||0,inventario:v("inv").split(",").map(s=>s.trim()).filter(Boolean),condicoes:[]},
+   diario:[],npcs:[],segredos:"",teste:null,msgs:[{de:"eu",texto:"((Mestre, abra a campanha com a primeira cena.))"}]};
+  db.camps.unshift(cur);save();window.scrollTo(0,0);turn();
+ };
+}
+
+function sheet(){
+ const c=cur,f=c.ficha;$("#foot").innerHTML="";
+ $("#app").innerHTML=`<button id="back">← Voltar ao jogo</button><h2>${esc(f.nome)}</h2>
+ <div class="card">${esc(f.conceito)}<p class="mut">PV ${f.pv}/${f.pvMax} · SAN ${f.san} · PE ${f.pe}</p></div>
+ <label>Atributos e perícias (para evoluir o personagem)</label><textarea id="at">${esc(f.atributos)}</textarea>
+ ${[["Inventário",f.inventario],["Condições",f.condicoes],["Pessoas que você conhece",c.npcs.map(n=>n.split(":")[0])],["Diário",c.diario],["Capítulos",c.capitulos||[]]].map(([t,l])=>`<div class="card"><b>${t}</b>${l.length?l.map(x=>`<div>• ${esc(x)}</div>`).join(""):'<div class="mut">Nada ainda</div>'}</div>`).join("")}`;
+ $("#at").onchange=e=>{f.atributos=e.target.value;save()};
+ $("#back").onclick=()=>{render();scrollLast()};
+}
+
+function render(){
+ const c=cur;if(!c)return;const f=c.ficha;
+ $("#app").innerHTML=`<div class="row"><button id="menu" style="flex:0">←</button><button id="sheet">📜 Ficha e diário</button></div><h2>${esc(c.titulo)}</h2>`+
+  c.msgs.slice(1).map(m=>m.de==="gm"?`<div class="gm">${esc(m.texto)}</div>`:m.de==="dado"?`<div class="roll">${esc(m.texto.replace("[ROLAGEM] ","🎲 "))}</div>`:`<div class="me">${esc(m.texto)}</div>`).join("")+
+  (busy?`<p class="mut">O mestre está narrando…</p>`:"")+(error?`<div class="err">${esc(error)}</div><button id="retry">Tentar de novo</button>`:"");
+ const pending=!busy&&c.msgs.at(-1).de!=="gm";
+ const draft=$("#msg")?.value??c.draft??"";
+ $("#foot").innerHTML=`<footer><div>`+(c.combate?`<div class="roll" style="margin:0 0 8px;padding:4px;text-align:center">⚔️ Combate · Rodada ${c.rodada} · ${busy?"o mestre está agindo":"seu turno"}</div>`:"")+`<div class="stats"><span>❤️ ${f.pv}/${f.pvMax}</span><span>🧠 ${f.san}</span><span>⚡ ${f.pe}</span></div>`+
+  (c.teste?`<div id="die">?</div><button class="p" id="rollbtn">Girar ${esc(testLabel(c.teste))}</button>`
+   :`<div class="row"><textarea id="msg" placeholder="O que você faz?">${esc(draft)}</textarea><button class="p" id="send" style="flex:0" ${busy||pending?"disabled":""}>➤</button></div>`)+`</div></footer>`;
+ $("#menu").onclick=()=>{if(!busy)go(home)};
+ $("#sheet").onclick=()=>{if(!busy)go(sheet)};
+ if(error&&$("#retry"))$("#retry").onclick=turn;
+ if(pending&&!error){error="O último turno não terminou.";render();return}
+ if(c.teste)$("#rollbtn").onclick=doRoll;
+ else{$("#send").onclick=send;$("#msg").oninput=e=>c.draft=e.target.value;if(c.draft==="")$("#msg").value=""}
+}
+home();
+</script>
+</body>
+</html>
